@@ -272,13 +272,13 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            PresetError(ex, "无法导入。请确认文件是有效的 POV+ Enhanced 预设 JSON。");
+            PresetError(ex, "无法导入。请确认文件是有效的 Parallax 预设 JSON。");
         }
     }
 
     private void ExportPresets(CameraPreset[] presets)
     {
-        var fileName = presets.Length == 1 ? "POVPlus-preset" : "POVPlus-presets";
+        var fileName = presets.Length == 1 ? "Parallax-preset" : "Parallax-presets";
         presetFiles.SaveFileDialog(SettingsUi.Text("导出镜头预设"), PresetFileFilter, fileName, ".json",
             (confirmed, path) =>
             {
@@ -302,7 +302,7 @@ public partial class MainWindow
 
     private void PresetError(Exception ex, string status)
     {
-        Service.Log.Warning(ex, "POV+ preset operation failed.");
+        Service.Log.Warning(ex, "Parallax preset operation failed.");
         presetStatus = status;
     }
 }

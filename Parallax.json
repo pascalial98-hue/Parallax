@@ -1,0 +1,26 @@
+{
+  "Author": "pascalial98-hue",
+  "Name": "Parallax",
+  "InternalName": "Parallax",
+  "AssemblyVersion": "1.0.0.0",
+  "Description": "第一人称可见身体，越肩可自由观察，支持镜头预设。\nSee your body in first person, look around in shoulder view, and save camera presets.",
+  "ApplicableVersion": "any",
+  "RepoUrl": "https://github.com/pascalial98-hue/Parallax",
+  "Tags": [
+    "Parallax",
+    "camera",
+    "first person",
+    "第一人称",
+    "shoulder camera",
+    "越肩"
+  ],
+  "DalamudApiLevel": 15,
+  "LoadRequiredState": 0,
+  "LoadSync": false,
+  "CanUnloadAsync": false,
+  "LoadPriority": 0,
+  "Punchline": "第一人称可见身体，越肩可自由观察，支持镜头预设。 / See your body in first person, look around in shoulder view, and save camera presets.",
+  "Changelog": "1.0 · 首次安装会从 POV+ 复制现有镜头设置与预设。输入 /para 打开设置。\nOn first install, Parallax copies your existing POV+ camera settings and presets. Open settings with /para.",
+  "AcceptsFeedback": false,
+  "IconUrl": "https://raw.githubusercontent.com/pascalial98-hue/Parallax/main/docs/images/parallax-icon.png"
+}

@@ -134,7 +134,7 @@ public partial class MainWindow
         if (artwork == null && !artworkFailed)
         {
             try { artwork = Service.TextureProvider.GetFromManifestResource(typeof(Plugin).Assembly, "PovPlus.Assets.calibration-heads.png"); }
-            catch (Exception ex) { artworkFailed = true; Service.Log.Warning(ex, "POV+ calibration artwork unavailable."); }
+            catch (Exception ex) { artworkFailed = true; Service.Log.Warning(ex, "Parallax calibration artwork unavailable."); }
         }
         // Obtain only a frame-scoped wrap; do not retain or dispose a shared wrap.
         var texture = artwork?.GetWrapOrDefault();

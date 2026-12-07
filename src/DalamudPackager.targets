@@ -6,6 +6,6 @@
                     AssemblyName="$(AssemblyName)"
                     ManifestType="json"
                     MakeZip="true"
-                    Include="PovPlus.dll;PovPlus.json;LICENSE.md;NOTICE.md" />
+                    Include="$(AssemblyName).dll;$(AssemblyName).json;LICENSE.md;NOTICE.md" />
   </Target>
 </Project>

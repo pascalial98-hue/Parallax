@@ -51,7 +51,7 @@ internal static class UiText
     private static string Pair(string chinese, string english, string separator)
     {
         if (chinese == english || english.Length == 0) return chinese;
-        const string brand = "POV+ Enhanced ";
+        const string brand = "Parallax ";
         if (chinese.StartsWith(brand, StringComparison.Ordinal) && english.StartsWith(brand, StringComparison.Ordinal))
             english = english[brand.Length..];
         return chinese + separator + english;

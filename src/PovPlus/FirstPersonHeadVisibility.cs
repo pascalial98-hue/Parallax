@@ -68,7 +68,7 @@ internal sealed unsafe class FirstPersonHeadVisibility : IDisposable
                 headShadow?.ClearTargets();
                 Restore();
                 failed = true;
-                Service.Log.Error(ex, "POV+ head hiding stopped after an error; camera remains usable.");
+                Service.Log.Error(ex, "Parallax head hiding stopped after an error; camera remains usable.");
             }
             try { return hook.Original(a1, a2, a3, a4); }
             catch { headShadow?.ClearTargets(); Restore(); throw; }
@@ -193,7 +193,7 @@ internal sealed unsafe class FirstPersonHeadVisibility : IDisposable
         {
             headShadow?.ClearTargets();
             shadowUnavailable = true;
-            Service.Log.Error(ex, "POV+ full head-shadow experiment unavailable; retaining bone hiding.");
+            Service.Log.Error(ex, "Parallax full head-shadow experiment unavailable; retaining bone hiding.");
         }
     }
 

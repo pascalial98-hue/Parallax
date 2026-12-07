@@ -193,7 +193,7 @@ internal sealed unsafe class FirstPersonMouseLook : IDisposable
         nativeInputReady = false;
         state.Reset();
         Release();
-        Service.Log.Error(ex, "POV+ mouse-look/pose protection stopped; ordinary mouse input restored.");
+        Service.Log.Error(ex, "Parallax mouse-look/pose protection stopped; ordinary mouse input restored.");
     }
 
     public void Dispose()

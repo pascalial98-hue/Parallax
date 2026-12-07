@@ -99,7 +99,7 @@ internal sealed unsafe class ShoulderView : IDisposable
         {
             movementYaw?.Dispose();
             movementYaw = null;
-            Service.Log.Warning(ex, "POV+ shoulder free-look movement reference unavailable.");
+            Service.Log.Warning(ex, "Parallax shoulder free-look movement reference unavailable.");
         }
 
         try
@@ -112,7 +112,7 @@ internal sealed unsafe class ShoulderView : IDisposable
         {
             finishPerspective?.Dispose();
             finishPerspective = null;
-            Service.Log.Warning(ex, "POV+ shoulder perspective blending unavailable.");
+            Service.Log.Warning(ex, "Parallax shoulder perspective blending unavailable.");
         }
 
         if (Service.SigScanner.TryScanText(PerspectiveSoundSignature, out var sound))
@@ -650,7 +650,7 @@ internal sealed unsafe class ShoulderView : IDisposable
     {
         Failed = true;
         Reset();
-        Service.Log.Error(ex, "POV+ shoulder camera stopped. Native perspective controls are active.");
+        Service.Log.Error(ex, "Parallax shoulder camera stopped. Native perspective controls are active.");
     }
 
     public void Dispose()

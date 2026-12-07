@@ -13,7 +13,7 @@ Push-Location $repoRoot
 try {
     & $Python -X utf8 scripts/verify_localization.py
     if ($LASTEXITCODE -ne 0) { throw 'Localization validation failed.' }
-    & $DotNet build src/PovPlus.csproj -c Release --nologo "-p:DalamudLibPath=$referenceRoot"
+    & $DotNet build src/Parallax.csproj -c Release --nologo "-p:DalamudLibPath=$referenceRoot"
     if ($LASTEXITCODE -ne 0) { throw 'Plugin build failed.' }
     & $DotNet run --project tests/PovPlus.Tests.csproj -c Release --no-launch-profile "-p:DalamudLibPath=$referenceRoot"
     if ($LASTEXITCODE -ne 0) { throw 'Regression checks failed.' }

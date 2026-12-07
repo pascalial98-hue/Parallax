@@ -88,7 +88,7 @@ internal static unsafe class FirstPersonLimits
             rotationHook = null;
             horizontalInputHook = null;
             verticalInputHook = null;
-            Service.Log.Error(ex, "POV+ could not initialize boundary lean input.");
+            Service.Log.Error(ex, "Parallax could not initialize boundary lean input.");
         }
         // The native update also has an explicit angle-reset path before the
         // incremental rotation updater. Observe it without changing its result.
@@ -102,7 +102,7 @@ internal static unsafe class FirstPersonLimits
         {
             resetAnglesHook?.Dispose();
             resetAnglesHook = null;
-            Service.Log.Warning(ex, "POV+ explicit camera-reset observer unavailable; incremental auto-return remains supported.");
+            Service.Log.Warning(ex, "Parallax explicit camera-reset observer unavailable; incremental auto-return remains supported.");
         }
     }
 
@@ -263,7 +263,7 @@ internal static unsafe class FirstPersonLimits
         {
             extensionFailed = true;
             ResetLean();
-            Service.Log.Error(ex, "POV+ boundary leaning stopped after an input error.");
+            Service.Log.Error(ex, "Parallax boundary leaning stopped after an input error.");
         }
     }
 

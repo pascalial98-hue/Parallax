@@ -5,14 +5,14 @@ using System.Runtime.Versioning;
 using System.Security;
 using System.Security.Permissions;
 
-[assembly: AssemblyCompany("PovPlus")]
+[assembly: AssemblyCompany("pascalial98-hue")]
 [assembly: AssemblyConfiguration("Release")]
-[assembly: AssemblyDescription("POV+ Enhanced first-person and shoulder cameras")]
-[assembly: AssemblyFileVersion("1.8.4.0")]
-[assembly: AssemblyInformationalVersion("1.8.4.0")]
-[assembly: AssemblyProduct("POV+ Enhanced")]
-[assembly: AssemblyTitle("POV+ Enhanced")]
-[assembly: AssemblyMetadata("RepositoryUrl", "https://github.com/pascalial98-hue/POVPlus")]
+[assembly: AssemblyDescription("Parallax first-person and shoulder cameras")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyInformationalVersion("1.0.0.0")]
+[assembly: AssemblyProduct("Parallax")]
+[assembly: AssemblyTitle("Parallax")]
+[assembly: AssemblyMetadata("RepositoryUrl", "https://github.com/pascalial98-hue/Parallax")]
 [assembly: TargetPlatform("Windows7.0")]
 [assembly: SupportedOSPlatform("Windows7.0")]
-[assembly: AssemblyVersion("1.8.4.0")]
+[assembly: AssemblyVersion("1.0.0.0")]

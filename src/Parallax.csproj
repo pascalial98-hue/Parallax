@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <AssemblyName>PovPlus</AssemblyName>
+    <AssemblyName>Parallax</AssemblyName>
     <GenerateAssemblyInfo>False</GenerateAssemblyInfo>
     <TargetFramework>net10.0-windows7.0</TargetFramework>
     <PlatformTarget>x64</PlatformTarget>
     <PackageLicenseExpression>AGPL-3.0-or-later</PackageLicenseExpression>
-    <RepositoryUrl>https://github.com/pascalial98-hue/POVPlus</RepositoryUrl>
+    <RepositoryUrl>https://github.com/pascalial98-hue/Parallax</RepositoryUrl>
     <PathMap>$(MSBuildProjectDirectory)=/_/src</PathMap>
     <DebugType>none</DebugType>
     <IsPackable>false</IsPackable>

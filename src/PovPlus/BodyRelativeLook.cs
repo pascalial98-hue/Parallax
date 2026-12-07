@@ -41,7 +41,7 @@ internal static unsafe class BodyRelativeLook
         {
             renderHook?.Dispose();
             renderHook = null;
-            Service.Log.Error(ex, "POV+ body-relative view unavailable.");
+            Service.Log.Error(ex, "Parallax body-relative view unavailable.");
         }
     }
 

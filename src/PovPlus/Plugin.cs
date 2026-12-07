@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Dalamud.Game.Command;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Hooking;
@@ -18,11 +19,11 @@ namespace PovPlus;
 
 public class Plugin : IDalamudPlugin, IDisposable
 {
-	private const string CommandName = "/pov";
+	private const string CommandName = "/para";
 
 	internal static Plugin P;
 
-	public readonly WindowSystem WindowSystem = new WindowSystem("PovPlus");
+	public readonly WindowSystem WindowSystem = new WindowSystem("Parallax");
 
 	private TickManager tickManager = new TickManager();
     private readonly DeferredInitialization initialization = new();
@@ -49,8 +50,9 @@ public class Plugin : IDalamudPlugin, IDisposable
         ? L.T("鼠标直控/固定姿势保护不可用，请查看 Dalamud 日志。") : MainWindow.IsOpen ? L.T("设置窗口打开时，自动释放鼠标。") : "";
     private bool vfxUnavailable;
     private bool initialized => initialization.Ready;
-    internal string RuntimeStatus => initialized ? "" : initialization.HadFailure
+    internal string RuntimeStatus => legacyPluginLoaded ? L.T("请先停用 POV+，Parallax 会自动接管镜头。") : initialized ? "" : initialization.HadFailure
         ? L.T("初始化暂未完成，正在自动重试；详情见 Dalamud 日志。") : L.T("等待角色与相机加载完成。");
+    private volatile bool legacyPluginLoaded;
     private bool disposed;
     private CommandInfo? povCommand;
     internal string HeadHidingStatus => headVisibility == null || headVisibility.Failed ? L.T("头部隐藏不可用，请查看 Dalamud 日志。") : "";
@@ -70,7 +72,9 @@ public class Plugin : IDalamudPlugin, IDisposable
 		P = this;
 		pluginInterface.Create<Service>(Array.Empty<object>());
 		pluginInterface.Create<DalamudApi>(Array.Empty<object>());
-		var savedConfiguration = Service.PluginInterface.GetPluginConfig() as Configuration;
+		if (LegacyConfiguration.CopyIfNeeded(pluginInterface.ConfigFile.FullName))
+            Service.Log.Information("Parallax imported existing POV+ settings and presets.");
+        var savedConfiguration = Service.PluginInterface.GetPluginConfig() as Configuration;
         Configuration = savedConfiguration ?? new Configuration();
         if (Configuration.HasSeenCalibrationGuide == null)
         {
@@ -81,15 +85,17 @@ public class Plugin : IDalamudPlugin, IDisposable
 		WindowSystem.AddWindow(MainWindow);
 		povCommand = new CommandInfo(OnCommand)
 		{
-			HelpMessage = L.T("打开 POV+ Enhanced 设置；/pov toggle 切换启用状态")
+			HelpMessage = L.T("打开 Parallax 设置；/para toggle 切换启用状态")
 		};
-        Service.CommandManager.AddHandler("/pov", povCommand);
+        Service.CommandManager.AddHandler(CommandName, povCommand);
         Service.PluginInterface.LanguageChanged += OnLanguageChanged;
 		Service.PluginInterface.UiBuilder.Draw += DrawUi;
 		Service.PluginInterface.UiBuilder.OpenConfigUi += ToggleConfigUi;
 		Service.PluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
         // Do not resolve world-camera hooks at the title screen. This callback
         // remains registered even if the first initialization attempt fails.
+        pluginInterface.ActivePluginsChanged += OnPluginsChanged;
+        RefreshLegacyPluginState();
         Service.Framework.Update += Tick;
         Service.ClientState.Logout += OnLogout;
         Service.ClientState.TerritoryChanged += OnTerritoryChanged;
@@ -133,11 +139,20 @@ public class Plugin : IDalamudPlugin, IDisposable
 	private void Tick(object framework)
 	{
         if (disposed) return;
+        if (legacyPluginLoaded)
+        {
+            if (initialized)
+            {
+                shoulderCycle.Reset();
+                initialization.Reset(CleanupRuntime);
+            }
+            return;
+        }
         if (!Configuration.Setting_ModEnabled || !Configuration.ShoulderCycleEnabled)
             shoulderCycle.Reset();
         if (initialized && !POVCameraFunctionality.RuntimeCameraMatches()) initialization.Reset(CleanupRuntime);
         if (!initialization.Ensure(Environment.TickCount64, RuntimeAvailable, Initialize, CleanupRuntime,
-            ex => Service.Log.Error(ex, "POV+ runtime initialization failed; retrying after login readiness."))) return;
+            ex => Service.Log.Error(ex, "Parallax runtime initialization failed; retrying after login readiness."))) return;
         headVisibility?.Restore();
         UpdateCalibration();
         UpdateShoulder();
@@ -148,26 +163,26 @@ public class Plugin : IDalamudPlugin, IDisposable
         if (Configuration.FirstPersonReduceSelfVfx && selfVfx == null && !vfxUnavailable)
         {
             try { selfVfx = new NearSelfVfx(); }
-            catch (Exception ex) { vfxUnavailable = true; Service.Log.Error(ex, "POV+ could not initialize self VFX attenuation."); }
+            catch (Exception ex) { vfxUnavailable = true; Service.Log.Error(ex, "Parallax could not initialize self VFX attenuation."); }
         }
         selfVfx?.UpdateState();
         if (Configuration.FirstPersonKeepNearObjects && nearObjects == null && !nearObjectsUnavailable)
         {
             try { nearObjects = new NearObjectVisibility(); }
-            catch (Exception ex) { nearObjectsUnavailable = true; Service.Log.Error(ex, "POV+ could not initialize near-object visibility."); }
+            catch (Exception ex) { nearObjectsUnavailable = true; Service.Log.Error(ex, "Parallax could not initialize near-object visibility."); }
         }
         // The camera-turn decision covers gamepad input independently of the
         // optional mouse capture and its cursor interfaces.
         if (Configuration.Setting_ModEnabled && stationaryCamera == null && !stationaryCameraUnavailable)
         {
             try { stationaryCamera = new StationaryCameraLook(); }
-            catch (Exception ex) { stationaryCameraUnavailable = true; Service.Log.Error(ex, "POV+ could not initialize stationary camera-turn protection."); }
+            catch (Exception ex) { stationaryCameraUnavailable = true; Service.Log.Error(ex, "Parallax could not initialize stationary camera-turn protection."); }
         }
         // Ordinary RMB protection likewise does not require direct mouse look.
         if (Configuration.Setting_ModEnabled && mouseLook == null && !mouseLookUnavailable)
         {
             try { mouseLook = new FirstPersonMouseLook(); }
-            catch (Exception ex) { mouseLookUnavailable = true; Service.Log.Error(ex, "POV+ could not initialize mouse-look."); }
+            catch (Exception ex) { mouseLookUnavailable = true; Service.Log.Error(ex, "Parallax could not initialize mouse-look."); }
         }
         mouseLook?.Update();
         if (!Configuration.Setting_ModEnabled || !Configuration.FirstPersonLimitLook) FirstPersonLimits.Reset();
@@ -177,6 +192,7 @@ public class Plugin : IDalamudPlugin, IDisposable
 	{
         disposed = true;
         Service.PluginInterface.LanguageChanged -= OnLanguageChanged;
+        Service.PluginInterface.ActivePluginsChanged -= OnPluginsChanged;
         Service.Framework.Update -= Tick;
         Service.ClientState.Logout -= OnLogout;
         Service.ClientState.TerritoryChanged -= OnTerritoryChanged;
@@ -187,7 +203,7 @@ public class Plugin : IDalamudPlugin, IDisposable
 		Service.PluginInterface.UiBuilder.OpenMainUi -= ToggleMainUi;
 		WindowSystem.RemoveAllWindows();
 		MainWindow.Dispose();
-		Service.CommandManager.RemoveHandler("/pov");
+		Service.CommandManager.RemoveHandler(CommandName);
 	}
 
     private void CleanupRuntime()
@@ -260,10 +276,15 @@ public class Plugin : IDalamudPlugin, IDisposable
         WindowSystem.Draw();
     }
 
+    private void OnPluginsChanged(IActivePluginsChangedEventArgs _) => RefreshLegacyPluginState();
+
+    private void RefreshLegacyPluginState() => legacyPluginLoaded = Service.PluginInterface.InstalledPlugins.Any(
+        plugin => plugin.InternalName.Equals("PovPlus", StringComparison.OrdinalIgnoreCase) && plugin.IsLoaded);
+
     private void OnLanguageChanged(string language) => RefreshLanguage();
     internal void RefreshLanguage()
     {
-        if (povCommand != null) povCommand.HelpMessage = L.T("打开 POV+ Enhanced 设置；/pov toggle 切换启用状态");
+        if (povCommand != null) povCommand.HelpMessage = L.T("打开 Parallax 设置；/para toggle 切换启用状态");
     }
 
 	public void ToggleMainUi()
@@ -341,7 +362,7 @@ public class Plugin : IDalamudPlugin, IDisposable
             catch (Exception ex)
             {
                 shoulderUnavailable = true;
-                Service.Log.Error(ex, "POV+ could not initialize the shoulder camera.");
+                Service.Log.Error(ex, "Parallax could not initialize the shoulder camera.");
             }
         }
         Shoulder?.Update();
@@ -368,8 +389,8 @@ public class Plugin : IDalamudPlugin, IDisposable
         ExecuteEmoteHook2 = Service.GameInteropProvider.HookFromAddress<CameraBase.Delegates.ShouldDrawGameObject>(
             CameraBase.MemberFunctionPointers.ShouldDrawGameObject, ShouldDrawGameObjectDetour);
         try { headVisibility = new FirstPersonHeadVisibility(); }
-        catch (Exception ex) { Service.Log.Error(ex, "POV+ could not initialize head hiding."); }
-        Service.Log.Information("POV+ runtime initialized after player/model and world camera became ready.");
+        catch (Exception ex) { Service.Log.Error(ex, "Parallax could not initialize head hiding."); }
+        Service.Log.Information("Parallax runtime initialized after player/model and world camera became ready.");
     }
 
     internal unsafe hkQsTransformf CameraHeadTransform(hkaPose* pose, int index)

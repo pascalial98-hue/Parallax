@@ -53,7 +53,7 @@ internal sealed unsafe class NearSelfVfx : IDisposable
         }
         catch (Exception ex)
         {
-            if (!failed) Service.Log.Error(ex, "POV+ could not switch the self VFX hook.");
+            if (!failed) Service.Log.Error(ex, "Parallax could not switch the self VFX hook.");
             failed = true;
             Volatile.Write(ref view, null);
         }
@@ -86,7 +86,7 @@ internal sealed unsafe class NearSelfVfx : IDisposable
         }
         catch (Exception ex)
         {
-            if (!failed) Service.Log.Error(ex, "POV+ self VFX attenuation disabled after an error.");
+            if (!failed) Service.Log.Error(ex, "Parallax self VFX attenuation disabled after an error.");
             failed = true;
             Volatile.Write(ref view, null);
         }

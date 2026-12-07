@@ -84,7 +84,7 @@ internal readonly struct SettingsTheme : IDisposable
         draw.PushClipRect(origin, origin + new Vector2(width, height), true);
         draw.AddCircle(center, .48f * em, Gold, 24, .10f * em);
         draw.AddCircle(center, .22f * em, Lens, 20, .08f * em);
-        draw.AddText(origin + new Vector2(1.6f * em, (height - em) / 2), Paper, "POV+ Enhanced");
+        draw.AddText(origin + new Vector2(1.6f * em, (height - em) / 2), Paper, "Parallax");
         draw.PopClipRect();
     }
 }

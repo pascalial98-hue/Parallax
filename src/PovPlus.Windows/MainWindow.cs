@@ -32,7 +32,7 @@ public partial class MainWindow : Window, IDisposable
         _ => throw new ArgumentOutOfRangeException(nameof(item))
     };
 
-    public MainWindow(Plugin plugin) : base(L.T("POV+ Enhanced 设置###PovPlus"),
+    public MainWindow(Plugin plugin) : base(L.T("Parallax 设置###Parallax"),
         ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoBackground | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse)
     {
         this.plugin = plugin;
@@ -62,7 +62,7 @@ public partial class MainWindow : Window, IDisposable
         pendingPresetEdit = PresetEdit.None;
         renaming = namingNew = focusName = false;
     }
-    public override void PreDraw() => WindowName = L.T("POV+ Enhanced 设置###PovPlus");
+    public override void PreDraw() => WindowName = L.T("Parallax 设置###Parallax");
 
     public override void Draw()
     {
@@ -156,7 +156,7 @@ public partial class MainWindow : Window, IDisposable
         if (ImGui.MenuItem(SettingsUi.Id("锁定窗口位置"), "", IsPinned)) IsPinned = !IsPinned;
         if (ImGui.MenuItem(SettingsUi.Id("视点校准引导"), "", false, !CalibrationActive && plugin.CanStartCalibration)) plugin.StartCalibration();
         if (ImGui.MenuItem(SettingsUi.Id("打开文档")))
-            Dalamud.Utility.Util.OpenLink("https://github.com/pascalial98-hue/POVPlus#readme");
+            Dalamud.Utility.Util.OpenLink("https://github.com/pascalial98-hue/Parallax#readme");
     }
 
     private void DrawNavigation(bool compact)

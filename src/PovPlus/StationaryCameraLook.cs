@@ -45,7 +45,7 @@ internal sealed unsafe class StationaryCameraLook : IDisposable
         catch (Exception ex)
         {
             Failed = true;
-            Service.Log.Error(ex, "POV+ stationary camera-turn protection stopped; native camera decisions retained.");
+            Service.Log.Error(ex, "Parallax stationary camera-turn protection stopped; native camera decisions retained.");
             return original;
         }
     }
