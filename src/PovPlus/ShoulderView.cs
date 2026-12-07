@@ -1,0 +1,666 @@
+using System;
+using System.Diagnostics;
+using System.Numerics;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Hooking;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.Game.Control;
+using FFXIVClientStructs.FFXIV.Client.Graphics.Environment;
+using FFXIVClientStructs.FFXIV.Client.Sound;
+using FFXIVClientStructs.FFXIV.Client.System.Framework;
+using FFXIVClientStructs.FFXIV.Common.Component.BGCollision;
+using Hypostasis.Game;
+using Hypostasis.Game.Structures;
+using SceneManager = FFXIVClientStructs.FFXIV.Client.Graphics.Scene.CameraManager;
+using NativeCharacter = FFXIVClientStructs.FFXIV.Client.Game.Character.Character;
+using GameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
+using SceneObjectType = FFXIVClientStructs.FFXIV.Client.Graphics.Scene.ObjectType;
+
+namespace PovPlus;
+
+internal sealed unsafe class ShoulderView : IDisposable
+{
+    // The CN world camera asks this virtual permission after resolving the
+    // game's CAMERA_MODE binding. Wheel zoom also asks, without this action.
+    private const InputCode TogglePerspective = (InputCode)0x2e;
+    private const string GateSignature = "40 53 48 83 EC 20 48 8B D9 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 75 ?? 38 83 ?? ?? ?? ?? 75 ?? B0 01";
+    private const string MovementYawSignature = "48 63 81 84 01 00 00 83 F8 06 77 ?? 4C 8D 05 ?? ?? ?? ?? 41 8B 94 80 ?? ?? ?? ?? 49 03 D0 FF E2 F3 0F 10 81 40 01 00 00";
+    private const string FinishPerspectiveSignature = "4C 8B DC 49 89 5B ?? 49 89 73 ?? 55 57 41 56 49 8D 6B ?? 48 81 EC ?? ?? ?? ?? 45 0F 29 4B ?? 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 45 ?? F3 0F 10 81 A0 01 00 00";
+    private const string PerspectiveSoundSignature = "E8 ?? ?? ?? ?? C7 87 A0 01 00 00 00 00 00 3F 85 DB";
+    private const int PerspectiveSoundId = 30;
+    private delegate byte CanChangePerspective(GameCamera* camera);
+    private delegate float ReadMovementYaw(GameCamera* camera);
+    private delegate void FinishPerspective(GameCamera* camera, Vector3* lookAt, Vector3* eye, byte changed);
+    private readonly Hook<CanChangePerspective> gate;
+    private readonly Hook<Camera.Delegates.UpdateState> inputUpdate;
+    private readonly Hook<Camera.Delegates.Update> cameraUpdate;
+    private readonly Hook<ReadMovementYaw>? movementYaw;
+    private readonly Hook<FinishPerspective>? finishPerspective;
+    private readonly delegate* unmanaged<SoundManager*, int, byte, nint> playPerspectiveSound;
+    private readonly GameCamera* owner;
+    private readonly nint table;
+    private readonly ShoulderCycle cycle;
+    private readonly ShoulderRig rig = new();
+    private readonly ShoulderZoom zoom = new();
+    private readonly ShoulderSpeedZoom speedZoom = new();
+    private readonly ShoulderFlightMotion flight = new();
+    private ShoulderGlideTransition glideFov;
+    private uint? glideFrame;
+    private readonly ShoulderMountAnchor mountAnchor = new();
+    private readonly ShoulderWalkingHeight walkingHeight = new();
+    private readonly ShoulderPerspectiveBlend perspective = new();
+    private uint? perspectiveRequestFrame;
+    private nint perspectiveActor;
+    private ShoulderFreeLook freeLook;
+    private uint? freeLookReturnFrame;
+    private CameraValueOverride orbitFloor;
+    private float originalDistance, entryTime, zoomTime, blend, mountWeight;
+    private float combatPhase;
+    private Vector3 combatOffset;
+    private bool riding, processingWheel;
+    private ShoulderProfile Profile => riding ? Config.MountedShoulder : Config.WalkingShoulder;
+    private long? saveDistanceAt;
+    private uint? motionFrame;
+    private nint actor;
+    internal bool Active => Config.ShoulderCycleEnabled && cycle.Active && actor != 0 && !Failed;
+    internal bool Failed { get; private set; }
+    internal bool FreeLookUnavailable => movementYaw == null;
+    private static Configuration Config => Plugin.P.Configuration;
+
+    internal ShoulderView(GameCamera* camera, ShoulderCycle cycle)
+    {
+        this.cycle = cycle;
+        owner = camera;
+        table = (nint)camera->vtbl;
+        if (camera->vtbl[23] != Service.SigScanner.ScanText(GateSignature) ||
+            InputManager.StaticAddressPointers.pInstance == null || InputManager.MemberFunctionPointers.GetInputStatus == null ||
+            BGCollisionModule.MemberFunctionPointers.RaycastMaterialFilter == null)
+            throw new InvalidOperationException("World camera or input/collision bindings are unavailable.");
+        gate = Service.GameInteropProvider.HookFromAddress<CanChangePerspective>(camera->vtbl[23], OnPermission);
+        try
+        {
+            inputUpdate = Service.GameInteropProvider.HookFromAddress<Camera.Delegates.UpdateState>(
+                (nint)((Camera*)camera)->VirtualTable->UpdateState, UpdateCameraInput);
+            cameraUpdate = Service.GameInteropProvider.HookFromAddress<Camera.Delegates.Update>(
+                (nint)((Camera*)camera)->VirtualTable->Update, UpdateCamera);
+            cameraUpdate.Enable();
+            inputUpdate.Enable();
+            gate.Enable();
+        }
+        catch { cameraUpdate?.Dispose(); inputUpdate?.Dispose(); gate.Dispose(); throw; }
+
+        try
+        {
+            movementYaw = Service.GameInteropProvider.HookFromAddress<ReadMovementYaw>(
+                Service.SigScanner.ScanText(MovementYawSignature), GetMovementYaw);
+            movementYaw.Enable();
+        }
+        catch (Exception ex)
+        {
+            movementYaw?.Dispose();
+            movementYaw = null;
+            Service.Log.Warning(ex, "POV+ shoulder free-look movement reference unavailable.");
+        }
+
+        try
+        {
+            finishPerspective = Service.GameInteropProvider.HookFromAddress<FinishPerspective>(
+                Service.SigScanner.ScanText(FinishPerspectiveSignature), FinishPerspectiveBlend);
+            finishPerspective.Enable();
+        }
+        catch (Exception ex)
+        {
+            finishPerspective?.Dispose();
+            finishPerspective = null;
+            Service.Log.Warning(ex, "POV+ shoulder perspective blending unavailable.");
+        }
+
+        if (Service.SigScanner.TryScanText(PerspectiveSoundSignature, out var sound))
+            playPerspectiveSound = (delegate* unmanaged<SoundManager*, int, byte, nint>)sound;
+    }
+
+    private bool SameCamera() => Common.CameraManager != null && Common.CameraManager->worldCamera == owner &&
+        (nint)owner->vtbl == table;
+
+    private static bool ChangingArea => Service.Condition[ConditionFlag.BetweenAreas] || Service.Condition[ConditionFlag.BetweenAreas51];
+
+    private bool InWorld()
+    {
+        if (!Config.Setting_ModEnabled || Plugin.P.CalibrationActive ||
+            !SameCamera() || owner->mode is not (0 or 1) || ((Camera*)owner)->IsEventCameraAutoControl ||
+            Service.ClientState.IsGPosing || Service.ObjectTable.LocalPlayer == null) return false;
+        var c = Service.Condition;
+        if (ChangingArea || c[ConditionFlag.WatchingCutscene] ||
+            c[ConditionFlag.WatchingCutscene78] || c[ConditionFlag.OccupiedInCutSceneEvent]) return false;
+        var scene = SceneManager.Instance();
+        return scene != null && scene->CurrentCamera == &((CameraBase*)owner)->SceneCamera;
+    }
+
+    private bool TrackFreeLook(float? nativeYaw = null)
+    {
+        if (Active && owner->mode == 1 && movementYaw != null)
+        {
+            var input = InputManager.Instance();
+            var buttons = input->MouseButtonHoldStateRaw;
+            if ((freeLook.Active || ShoulderFreeLook.LeftDrag(buttons, input->MouseDragActive)) &&
+                MouseLookKeys.Foreground && InWorld() && Service.ObjectTable.LocalPlayer!.Address == actor)
+            {
+                // Capture before native rotation consumes this frame's mouse input.
+                var yaw = freeLook.Active ? 0 : nativeYaw ?? movementYaw.Original(owner);
+                freeLook.UpdateInput(buttons, input->MouseDragActive,
+                    new Vector2(owner->currentHRotation, owner->currentVRotation), yaw);
+                return freeLook.Active;
+            }
+        }
+        freeLook = default;
+        return false;
+    }
+
+    internal int FreeLookRotationMode(GameCamera* camera, int nativeMode) =>
+        camera == owner && TrackFreeLook() ? freeLook.RotationMode(nativeMode) : nativeMode;
+
+    private float GetMovementYaw(GameCamera* camera)
+    {
+        var nativeYaw = movementYaw!.Original(camera);
+        if (camera != owner) return nativeYaw;
+        try { return TrackFreeLook(nativeYaw) ? freeLook.MovementYaw(nativeYaw) : nativeYaw; }
+        catch (Exception ex) { Stop(ex); return nativeYaw; }
+    }
+
+    private void UpdateCameraInput(Camera* camera)
+    {
+        var scope = default(ShoulderWheelScope);
+        if (Active && (GameCamera*)camera == owner && owner->mode == 1)
+        {
+            try
+            {
+                TrackFreeLook();
+                // A real perspective toggle must see the original lens bounds
+                // when the game saves the third-person view on its way out.
+                if (InWorld() && !InputManager.Instance()->GetInputStatus(TogglePerspective))
+                {
+                    UpdateDistance();
+                    scope = new ShoulderWheelScope(camera);
+                    processingWheel = true;
+                }
+            }
+            catch (Exception ex) { Stop(ex); }
+        }
+        try { inputUpdate.Original(camera); }
+        finally
+        {
+            scope.Restore(camera);
+            if (processingWheel)
+            {
+                processingWheel = false;
+                try { if (Active && InWorld() && owner->mode == 1) UpdateDistance(wheel: true); }
+                catch (Exception ex) { Stop(ex); }
+            }
+        }
+    }
+
+    private void UpdateCamera(Camera* camera)
+    {
+        var fov = default(CameraValueOverride);
+        if ((GameCamera*)camera == owner && Active && owner->mode == 1)
+        {
+            try
+            {
+                ReturnFreeLook();
+                if (InWorld() && Service.ObjectTable.LocalPlayer!.Address == actor &&
+                    ShoulderLens.Valid(camera->FoV, camera->MinFoV, camera->MaxFoV))
+                {
+                    // Update consumes FoV as the target of the native lens
+                    // interpolation. Keep the optical zoom value for UpdateState.
+                    var weight = UpdateGlideWeight();
+                    fov.Apply(ref camera->FoV, ShoulderLens.Widen(camera->MaxFoV, weight, Config.ShoulderGlideFovDegrees));
+                }
+            }
+            catch (Exception ex) { Stop(ex); }
+        }
+        try { cameraUpdate.Original(camera); }
+        finally
+        {
+            fov.Restore(ref camera->FoV);
+            if ((GameCamera*)camera == owner && perspective.Active && !HasPerspectiveBlend(owner)) perspective.Reset();
+        }
+    }
+
+    private void ReturnFreeLook()
+    {
+        if (!TrackFreeLook() || !freeLook.Returning) return;
+        var framework = Framework.Instance();
+        if (framework == null || freeLookReturnFrame == framework->FrameCounter) return;
+        freeLookReturnFrame = framework->FrameCounter;
+        var orbit = freeLook.AdvanceReturn(ShoulderRig.Bound(framework->FrameDeltaTime, 0, 0.25f, 0));
+        owner->currentHRotation = orbit.X;
+        owner->currentVRotation = owner->minVRotation <= owner->maxVRotation
+            ? Math.Clamp(orbit.Y, owner->minVRotation, owner->maxVRotation) : orbit.Y;
+    }
+
+    private float UpdateGlideWeight()
+    {
+        if (!Config.ShoulderGlideFovEnabled || !IsRiding() || Service.Condition[ConditionFlag.Diving])
+        {
+            glideFov = default;
+            glideFrame = null;
+            return 0;
+        }
+
+        var framework = Framework.Instance();
+        if (framework == null) return 0;
+        if (glideFrame != framework->FrameCounter)
+        {
+            glideFrame = framework->FrameCounter;
+            var dt = ShoulderRig.Bound(framework->FrameDeltaTime, 0, 0.25f, 0);
+            var gliding = IsGliding((NativeCharacter*)actor);
+            glideFov.Update(gliding, dt,
+                gliding ? Config.ShoulderGlideEnterDelay : Config.ShoulderGlideExitDelay,
+                gliding ? Config.ShoulderGlideEnterSeconds : Config.ShoulderGlideExitSeconds);
+        }
+        return glideFov.Weight;
+    }
+
+    private static bool IsGliding(NativeCharacter* rider)
+    {
+        if (!Service.Condition[ConditionFlag.InFlight]) return false;
+        var mount = rider->Mount.MountObject;
+        return ShoulderLens.IsGlideTimeline(
+            mount == null ? null : mount->Timeline.TimelineSequencer.TimelineIds[ShoulderLens.MountGlideSlot],
+            rider->Timeline.TimelineSequencer.TimelineIds[ShoulderLens.RiderGlideSlot]);
+    }
+
+    private byte OnPermission(GameCamera* camera)
+    {
+        var native = gate.Original(camera);
+        if (native == 0 || Failed || camera != owner) return native;
+        try
+        {
+            if (!InWorld()) return native;
+            if (!InputManager.Instance()->GetInputStatus(TogglePerspective))
+            {
+                // This permission also gates scroll-to-first-person at minimum
+                // zoom. Ordinary wheel distance is calculated separately.
+                return Active && camera->mode == 1 && (camera->currentZoom <= camera->minZoom + 0.0001f ||
+                    camera->controlType == 3) ? (byte)0 : native;
+            }
+            var framework = Framework.Instance();
+            if (framework == null || !ValidZoomBounds()) return native;
+            var from = CurrentPerspective();
+            var wasActive = cycle.Active;
+            var allow = !Config.ShoulderCycleEnabled || cycle.AllowToggle(framework->FrameCounter, camera->mode == 1);
+            var enteredShoulder = !wasActive && cycle.Active;
+            var managed = false;
+            if ((allow || enteredShoulder) && perspectiveRequestFrame != framework->FrameCounter)
+            {
+                var to = enteredShoulder ? PovPerspective.Shoulder :
+                    from == PovPerspective.FirstPerson ? PovPerspective.ThirdPerson : PovPerspective.FirstPerson;
+                managed = BeginPerspective(framework->FrameCounter, from, to);
+            }
+            if (enteredShoulder)
+            {
+                Attach(managed);
+                if (playPerspectiveSound != null && framework->SoundManager != null)
+                    playPerspectiveSound(framework->SoundManager, PerspectiveSoundId, 1);
+            }
+            else if (wasActive && !cycle.Active && actor != 0)
+            {
+                RestoreZoom();
+            }
+            return allow ? native : (byte)0;
+        }
+        catch (Exception ex) { Stop(ex); return native; }
+    }
+
+    private static double PerspectiveTime() => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+
+    private PovPerspective CurrentPerspective() => owner->mode == 0 ? PovPerspective.FirstPerson :
+        Active ? PovPerspective.Shoulder : PovPerspective.ThirdPerson;
+
+    private bool BeginPerspective(uint frame, PovPerspective from, PovPerspective to)
+    {
+        perspectiveRequestFrame = frame;
+        if (finishPerspective == null) return false;
+        var player = Service.ObjectTable.LocalPlayer!;
+        perspectiveActor = player.Address;
+        var scene = &((CameraBase*)owner)->SceneCamera;
+        var side = IsRiding() ? Config.MountedShoulder.Side : Config.ShoulderSide;
+        return perspective.Start(from, to, Config.PerspectiveTransitionSeconds, player.Position,
+            scene->Position, scene->LookAtVector, player.Rotation, side, BodyRelativeLook.RenderedRotation);
+    }
+
+    internal bool TryPerspectiveBodyRotation(GameCamera* camera, ref float yaw, ref Quaternion rotation)
+    {
+        if (camera != owner || !perspective.ActiveFor(CurrentPerspective()) ||
+            !perspective.TryBlendBodyRotation(rotation, ref yaw, out var blended)) return false;
+        rotation = blended;
+        return true;
+    }
+
+    private bool HasPerspectiveBlend(GameCamera* camera) =>
+        camera == owner && !Failed && perspective.ActiveFor(CurrentPerspective()) && InWorld() &&
+        Service.ObjectTable.LocalPlayer!.Address == perspectiveActor;
+
+    internal void PreparePerspectiveBlend(GameCamera* camera)
+    {
+        if (!perspective.Active) return;
+        // Let the solver compute the destination orbit and collision at the
+        // requested distance. The finished pose does the visible easing once.
+        try
+        {
+            if (!HasPerspectiveBlend(camera)) return;
+            camera->transition = 0;
+            if (camera->mode == 1 && ValidZoomBounds()) camera->interpolatedZoom = camera->currentZoom;
+        }
+        catch (Exception ex) { Stop(ex); }
+    }
+
+    private void FinishPerspectiveBlend(GameCamera* camera, Vector3* lookAt, Vector3* eye, byte changed)
+    {
+        var applies = false;
+        try
+        {
+            applies = HasPerspectiveBlend(camera);
+            if (applies) camera->transition = 0; // The native solver may arm its rotation blend again.
+        }
+        catch (Exception ex) { Stop(ex); }
+        finishPerspective!.Original(camera, lookAt, eye, changed);
+        if (!applies || eye == null || lookAt == null) return;
+        try
+        {
+            var destinationEye = *eye;
+            PerspectiveHead? head = null;
+            if (CurrentPerspective() != PovPerspective.Shoulder && CalibrationViewpoint.TryRead(Vector3.Zero, out var frame))
+            {
+                var scale = Math.Max(frame.Up.Length(), Math.Max(frame.Right.Length(), frame.Forward.Length())) / 0.08f;
+                head = new PerspectiveHead(frame.Position, frame.Forward, scale);
+            }
+            if (!perspective.Apply(PerspectiveTime(), Service.ObjectTable.LocalPlayer!.Position, head, ref *eye, ref *lookAt)) return;
+            // The native endpoint is already collision-resolved. Check the
+            // intermediate path too, since the old camera can be around a corner.
+            var delta = *eye - destinationEye;
+            var length = delta.Length();
+            if (length <= 0.08f) return;
+            var direction = delta / length;
+            if (!BGCollisionModule.RaycastMaterialFilter(destinationEye, direction, out var hit, length)) return;
+            var distance = Math.Clamp(Vector3.Dot((Vector3)hit.Point - destinationEye, direction) - 0.08f, 0, length);
+            var correction = direction * (distance - length);
+            *eye += correction;
+            *lookAt += correction;
+        }
+        catch (Exception ex) { Stop(ex); }
+    }
+
+    private bool ValidZoomBounds() => float.IsFinite(owner->currentZoom) && float.IsFinite(owner->minZoom) &&
+        float.IsFinite(owner->maxZoom) && owner->minZoom >= 0 && owner->maxZoom > 0 && owner->minZoom <= owner->maxZoom;
+
+    private static bool IsRiding() => Service.Condition[ConditionFlag.Mounted] || Service.Condition[ConditionFlag.RidingPillion];
+
+    private static float FlightWeatherStrength(bool airborne)
+    {
+        var percent = ShoulderRig.Bound(Config.ShoulderFlightWeatherPercent, 0, 100, 0);
+        if (!airborne || percent == 0 || EnvManager.StaticAddressPointers.ppInstance == null) return 0;
+        var environment = EnvManager.Instance();
+        return environment != null && environment->EnvScene != null
+            ? ShoulderFlightMotion.WeatherSeverity(environment->ActiveWeather) * percent / 100 : 0;
+    }
+
+    private void Attach(bool perspectiveOwnsEntry = false)
+    {
+        actor = Service.ObjectTable.LocalPlayer!.Address;
+        riding = IsRiding();
+        mountWeight = riding ? 1 : 0;
+        originalDistance = owner->currentZoom;
+        entryTime = zoomTime = perspectiveOwnsEntry ? ShoulderRig.DefaultEntryTime : 0;
+        blend = ShoulderRig.EntryBlend(entryTime, ShoulderRig.DefaultEntryTime);
+        zoom.Begin(originalDistance, Profile.Distance);
+        UpdateDistance();
+        rig.Reset();
+    }
+
+    private void UpdateDistance(bool wheel = false)
+    {
+        if (!ValidZoomBounds()) return;
+        var profile = Profile;
+        var distanceOffset = combatOffset.Z + speedZoom.Offset;
+        if (!processingWheel)
+        {
+            var range = ShoulderZoom.Range(profile.MinDistance, profile.MaxDistance);
+            ShoulderZoom.ApplyFloor(ref orbitFloor, ref owner->minZoom, ShoulderZoom.PhysicalDistance(range.Min, distanceOffset));
+        }
+        var inputDistance = owner->currentZoom;
+        if (!wheel && !processingWheel)
+        {
+            if (inputDistance != zoom.LastWritten)
+            {
+                // A new territory's preset can arrive after our first world tick.
+                // Keep it for returning to third person, outside the wheel memory.
+                originalDistance = inputDistance;
+                inputDistance = zoom.LastWritten;
+            }
+            if (profile.Distance != zoom.Selected)
+            {
+                zoom.Begin(owner->currentZoom, profile.Distance);
+                inputDistance = zoom.LastWritten;
+                zoomTime = 0;
+            }
+        }
+        owner->currentZoom = zoom.Update(inputDistance, owner->minZoom, owner->maxZoom,
+            profile.MinDistance, profile.MaxDistance, ShoulderRig.EntryBlend(zoomTime, ShoulderRig.DefaultEntryTime), distanceOffset);
+        if (profile.Distance == zoom.Selected) return;
+        profile.Distance = zoom.Selected;
+        saveDistanceAt = Environment.TickCount64 + 450;
+    }
+
+    private void SaveDistance()
+    {
+        if (!saveDistanceAt.HasValue) return;
+        try
+        {
+            Config.Save();
+            saveDistanceAt = null;
+        }
+        catch (Exception ex)
+        {
+            saveDistanceAt = Environment.TickCount64 + 5000;
+            Service.Log.Warning(ex, "Could not save the shoulder distance.");
+        }
+    }
+
+    internal void Update()
+    {
+        if (saveDistanceAt <= Environment.TickCount64) SaveDistance();
+        if (!cycle.Active || Failed)
+        {
+            if (actor != 0) RestoreZoom();
+            return;
+        }
+        try
+        {
+            if (!InWorld())
+            {
+                // The destination can replace both the local actor and the world
+                // camera. Keep only the mode selection while no player camera is ready.
+                Suspend();
+                return;
+            }
+            if (owner->mode != 1)
+            {
+                Reset();
+                return;
+            }
+            var player = Service.ObjectTable.LocalPlayer!;
+            if (actor != player.Address)
+            {
+                if (actor != 0) RestoreZoom(preserveExternal: true);
+                if (!ValidZoomBounds()) return;
+                Attach();
+            }
+            var elapsed = (float)Service.Framework.UpdateDelta.TotalSeconds;
+            var dt = ShoulderRig.Bound(elapsed, 0, 0.25f, 0);
+            var mountedNow = IsRiding();
+            if (riding != mountedNow)
+            {
+                walkingHeight.SuspendForAirOrMount();
+                riding = mountedNow;
+                zoom.Begin(owner->currentZoom, Profile.Distance);
+                zoomTime = 0;
+            }
+            entryTime += dt;
+            zoomTime += dt;
+            blend = ShoulderRig.EntryBlend(entryTime, ShoulderRig.DefaultEntryTime);
+            mountWeight = Math.Clamp(mountWeight + (riding ? dt : -dt) / 0.22f, 0, 1);
+            combatOffset = Config.CombatShoulder.Advance(ref combatPhase, Service.Condition[ConditionFlag.InCombat], dt, riding);
+            speedZoom.Update(player.Position, elapsed, riding, Profile);
+            if (riding && Config.ShoulderFlightMotionEnabled && !Service.Condition[ConditionFlag.Diving])
+            {
+                var airborne = Service.Condition[ConditionFlag.InFlight];
+                flight.Update(player.Position, elapsed, airborne, Config.ShoulderFlightSwayPercent,
+                    Config.ShoulderFlightBankDegrees, FlightWeatherStrength(airborne));
+            }
+            else flight.Reset();
+            UpdateDistance();
+        }
+        catch (Exception ex) { Stop(ex); }
+    }
+
+    internal void OffsetPivot(GameCamera* camera, nint target, Vector3* position)
+    {
+        if (!Active || camera != owner || camera->mode != 1 || position == null) return;
+        try
+        {
+            if (!InWorld()) return;
+            // The native camera reads its requested distance immediately after
+            // this callback, including wheel input later than the framework tick.
+            UpdateDistance();
+            var player = Service.ObjectTable.LocalPlayer!;
+            if (actor != player.Address) return;
+            var mount = ((NativeCharacter*)actor)->Mount.MountObject;
+            if (target != actor && !(riding && mount != null && target == (nint)mount)) return;
+            if (!float.IsFinite(position->X) || !float.IsFinite(position->Y) || !float.IsFinite(position->Z)) return;
+            var framework = Framework.Instance();
+            var foot = Config.WalkingShoulder;
+            var mounted = Config.MountedShoulder;
+            float walkHeightCorrection = 0;
+            if (framework != null)
+            {
+                var root = player.Position;
+                // Sample motion from the same camera evaluation that consumes
+                // the offset. A second pivot query in this frame reuses the sample.
+                if (motionFrame != framework->FrameCounter)
+                {
+                    motionFrame = framework->FrameCounter;
+                    rig.Follow(root, framework->FrameDeltaTime,
+                        float.Lerp(foot.Lag, mounted.Lag, mountWeight), float.Lerp(foot.MaxLag, mounted.MaxLag, mountWeight),
+                        camera->currentHRotation, float.Lerp(foot.VerticalLagPercent, mounted.VerticalLagPercent, mountWeight),
+                        mountWeight, mounted.RecoverySeconds, mounted.TurnInertiaPercent);
+                }
+                var head = riding ? ReadRiderHead(root) : null;
+                var anchor = mountAnchor.Resolve(framework->FrameCounter, framework->FrameDeltaTime,
+                    (nint)mount, riding, root, head, *position);
+                if (Service.Condition[ConditionFlag.Swimming] || Service.Condition[ConditionFlag.Diving])
+                    walkingHeight.Reset();
+                else if (riding || Service.Condition[ConditionFlag.Jumping] || Service.Condition[ConditionFlag.Jumping61])
+                    walkingHeight.SuspendForAirOrMount();
+                else
+                {
+                    var model = player.GetCharacterBase();
+                    var skeleton = model != null && model->GetObjectType() == SceneObjectType.CharacterBase ? model->Skeleton : null;
+                    walkHeightCorrection = walkingHeight.Update(framework->FrameCounter, framework->FrameDeltaTime,
+                        (nint)skeleton, root, skeleton == null ? root : (Vector3)skeleton->Transform.Position, position->Y,
+                        ((GameObject*)actor)->CameraOffset.Y);
+                }
+                *position = Vector3.Lerp(*position, anchor, blend);
+            }
+            var offset = blend * rig.Offset(camera->currentHRotation,
+                float.Lerp(Config.ShoulderSide, mounted.Side, mountWeight), float.Lerp(Config.ShoulderHeight, mounted.Height, mountWeight),
+                new Vector2(combatOffset.X, combatOffset.Y) + flight.Sway);
+            offset.Y += blend * (1 - mountWeight) * walkHeightCorrection;
+            var length = offset.Length();
+            if (length < 0.0001f) return;
+            var direction = offset / length;
+            // Guard the short sideways path to the new pivot. The native camera
+            // continues to resolve obstructions between that pivot and the eye.
+            if (BGCollisionModule.RaycastMaterialFilter(*position, direction, out var hit, length + 0.08f))
+                length = Math.Clamp(Vector3.Dot((Vector3)hit.Point - *position, direction) - 0.08f, 0, length);
+            *position += direction * length;
+        }
+        catch (Exception ex) { Stop(ex); }
+    }
+
+    internal Vector3 FlightBank(GameCamera* camera) =>
+        flight.Bank != Vector3.Zero && camera == owner && Active && riding &&
+            camera->mode == 1 && InWorld() && Service.ObjectTable.LocalPlayer!.Address == actor
+            ? flight.Bank * blend : Vector3.Zero;
+
+    private Vector3? ReadRiderHead(Vector3 root)
+    {
+        // Attachment 1 belongs to the rider even when the native orbit targets
+        // the mount. A stale attachment after a teleport cannot seed the filter.
+        var read = Common.getWorldBonePosition.Invoke;
+        var head = Vector3.Zero;
+        if (read != null && read((GameObject*)actor, 1, &head) && Vector3.DistanceSquared(head, root) <= 32 * 32)
+            return head;
+        if (CalibrationViewpoint.TryRead(Vector3.Zero, out var rider) && Vector3.DistanceSquared(rider.Position, root) <= 32 * 32)
+            return rider.Position;
+        return null;
+    }
+
+    private void RestoreZoom(bool preserveExternal = false)
+    {
+        if (actor != 0 && SameCamera())
+        {
+            orbitFloor.Restore(ref owner->minZoom);
+            if (owner->mode == 1 && ValidZoomBounds() && (!preserveExternal || owner->currentZoom == zoom.LastWritten))
+                owner->currentZoom = Math.Clamp(originalDistance, owner->minZoom, owner->maxZoom);
+            else if (owner->mode == 0) ((Camera*)owner)->SavedDistance = originalDistance;
+        }
+        actor = 0;
+        freeLook = default;
+        freeLookReturnFrame = null;
+        motionFrame = null;
+        combatPhase = 0;
+        combatOffset = Vector3.Zero;
+        speedZoom.Reset();
+        flight.Reset();
+        glideFov = default;
+        glideFrame = null;
+        orbitFloor = default;
+        rig.Reset();
+        mountAnchor.Reset();
+        walkingHeight.Reset();
+        // Flush on the next framework tick, outside the native permission call.
+        if (saveDistanceAt.HasValue) saveDistanceAt = Environment.TickCount64;
+    }
+
+    internal void Suspend()
+    {
+        perspective.Reset();
+        if (actor != 0) RestoreZoom(preserveExternal: true);
+    }
+
+    internal void Reset()
+    {
+        perspective.Reset();
+        RestoreZoom();
+        cycle.Reset();
+    }
+
+    private void Stop(Exception ex)
+    {
+        Failed = true;
+        Reset();
+        Service.Log.Error(ex, "POV+ shoulder camera stopped. Native perspective controls are active.");
+    }
+
+    public void Dispose()
+    {
+        finishPerspective?.Dispose();
+        movementYaw?.Dispose();
+        cameraUpdate.Dispose();
+        inputUpdate.Dispose();
+        gate.Dispose();
+        RestoreZoom(preserveExternal: true);
+        SaveDistance();
+    }
+}
