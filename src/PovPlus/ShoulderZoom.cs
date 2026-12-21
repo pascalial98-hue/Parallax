@@ -1,6 +1,33 @@
 using System;
+using Camera = FFXIVClientStructs.FFXIV.Client.Game.Camera;
 
 namespace PovPlus;
+
+// The wheel changes Distance immediately. Only InterpDistance describes
+// how far the native orbit has actually moved during a camera evaluation.
+internal struct ShoulderZoomMotion
+{
+    private float distance, appliedExtra;
+
+    internal float Sample(in Camera camera, float extra)
+    {
+        var next = camera.InterpDistance;
+        if (!float.IsFinite(next) || next <= 0) return distance - appliedExtra;
+
+        // Combat/speed also change the requested distance. Remove only the
+        // part of that change the orbit has made, or enabling combat alone
+        // would pull the camera sideways and then back again.
+        if (distance == 0 || next == camera.Distance)
+            appliedExtra = extra;
+        else if (extra != appliedExtra && next != distance && camera.Distance != distance)
+        {
+            var fraction = (next - distance) / (camera.Distance - distance);
+            appliedExtra = float.Lerp(appliedExtra, extra, ShoulderRig.Bound(fraction, 0, 1, 0));
+        }
+        distance = next;
+        return distance - appliedExtra;
+    }
+}
 
 internal sealed class ShoulderZoom
 {
@@ -8,7 +35,7 @@ internal sealed class ShoulderZoom
     internal float Selected { get; private set; }
     private float original, lastWritten;
     internal float LastWritten => lastWritten;
-    private bool wheelUsed;
+    internal bool WheelUsed { get; private set; }
 
     // Keep the native input and collision solvers working in physical distance,
     // including when the shoulder slider goes below the ordinary orbit minimum.
@@ -30,7 +57,7 @@ internal sealed class ShoulderZoom
     {
         original = lastWritten = thirdPerson;
         Selected = ShoulderRig.Bound(remembered, SliderMin, SliderMax, ShoulderRig.DefaultDistance);
-        wheelUsed = false;
+        WheelUsed = false;
     }
 
     internal static float PhysicalDistance(float baseDistance, float offset) => Math.Max(SliderMin, baseDistance + offset);
@@ -46,7 +73,7 @@ internal sealed class ShoulderZoom
         var delta = Math.Clamp(nativeDistance, nativeMin, nativeMax) - Math.Clamp(lastWritten, nativeMin, nativeMax);
         if (MathF.Abs(delta) > 0.00001f)
         {
-            wheelUsed = true;
+            WheelUsed = true;
             var scrolled = Math.Clamp(target + delta, low, high);
             if (scrolled != target)
             {
@@ -57,7 +84,7 @@ internal sealed class ShoulderZoom
         }
         // Only the automatic approach can begin outside the shoulder interval.
         // A wheel step takes over from the remembered shoulder distance.
-        lastWritten = wheelUsed || blend >= 1 ? target :
+        lastWritten = WheelUsed || blend >= 1 ? target :
             Math.Clamp(float.Lerp(original, target, blend), nativeMin, nativeMax);
         return lastWritten;
     }

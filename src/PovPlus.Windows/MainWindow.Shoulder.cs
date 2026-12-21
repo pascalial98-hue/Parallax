@@ -37,10 +37,57 @@ public partial class MainWindow
         Card("肩位与距离", () =>
         {
             DrawFramingPlot(p, d, riding ? 2 : 1, riding ? -1.5f : -.6f, riding ? 2 : .8f, riding);
+            DrawEndpoint(p);
             WheelRange(p, d);
             if (Config.HoverDemosEnabled && hoverDemo.Inline(riding)) DrawFramingDemo(p, d, riding);
-        }, () => { p.Side = d.Side; p.Height = d.Height; p.MinDistance = d.MinDistance; p.MaxDistance = d.MaxDistance; p.Distance = d.Distance; },
-        "越肩时用滚轮在区间内拉近或拉远，下次进入时沿用上次的距离。两个值相同可固定距离，靠墙时镜头仍会自动收近。", demo: DemoGroup.Framing);
+        }, () =>
+        {
+            p.Side = d.Side; p.Height = d.Height; p.Distance = d.Distance;
+            p.MinDistance = d.MinDistance; p.MaxDistance = d.MaxDistance;
+            p.EndOffsetX = p.EndOffsetY = p.EndOffsetZ = 0;
+        },
+        "起点为肩位、高度和最近距离。终点从原最远位置加上 XYZ 偏移，滚轮沿两点之间的直线移动。靠墙时镜头仍会自动收近。", demo: DemoGroup.Framing);
+    }
+
+    private bool editEndpoint;
+    private void DrawEndpoint(ShoulderProfile p)
+    {
+        SettingsUi.Caption("终点偏移（相对原最远位置）");
+        if (SettingsUi.Button("编辑终点", editEndpoint ? SettingsUi.ButtonKind.Primary : SettingsUi.ButtonKind.Secondary))
+        {
+            FinishFramingEdit();
+            editEndpoint = !editEndpoint;
+            cameraSelected = true;
+        }
+        if (ImGui.GetContentRegionAvail().X > ImGui.CalcTextSize(SettingsUi.Text("编辑终点") + SettingsUi.Text("自动计算横向构图")).X + SettingsUi.Em * 4)
+            ImGui.SameLine();
+        if (SettingsUi.Button("自动计算横向构图"))
+        {
+            p.MatchHorizontalFraming();
+            Config.Save();
+        }
+        SettingsUi.Tip(SettingsUi.Both("仅计算终点 X，保持起点的横向构图。改变起点或终点距离后可重新计算。"));
+        if (ImGui.BeginTable("##endOffsets", 3, ImGuiTableFlags.SizingStretchSame))
+        {
+            var (near, far) = ShoulderZoom.Range(p.MinDistance, p.MaxDistance);
+            ImGui.TableNextColumn();
+            var width = ImGui.GetContentRegionAvail().X;
+            Coordinate("X", "终点左右偏移", SettingsUi.Text("横向"), ref p.EndOffsetX,
+                -ShoulderProfile.MaxEndX, ShoulderProfile.MaxEndX, 0, width, true);
+            ImGui.TableNextColumn();
+            Coordinate("Y", "终点上下偏移", SettingsUi.Text("竖向"), ref p.EndOffsetY,
+                -ShoulderProfile.MaxEndY, ShoulderProfile.MaxEndY, 0, width, true);
+            ImGui.TableNextColumn();
+            Coordinate("Z", "终点前后偏移", SettingsUi.Text("前后"), ref p.EndOffsetZ,
+                near - far, ShoulderZoom.SliderMax - far, 0, width, true);
+            ImGui.EndTable();
+        }
+        var path = p.Path;
+        SettingsUi.Note($"{SettingsUi.Text("起点")} ({path.Start.X:F2}, {path.Start.Y:F2}, {path.Start.Z:F2})  →  " +
+            $"{SettingsUi.Text("终点")} ({path.End.X:F2}, {path.End.Y:F2}, {path.End.Z:F2}) m");
+        if (path.End.Z == path.Start.Z) SettingsUi.Note(SettingsUi.Text("距离相同时固定在起点。"));
+        else if (Math.Abs(p.HorizontalOffset()) > ShoulderProfile.MaxEndX)
+            SettingsUi.Note(SettingsUi.Text("保持构图需要超过 6 米的横向偏移，请减小起点肩位或缩短轨道。"));
     }
 
     private bool dragFar;
@@ -64,7 +111,10 @@ public partial class MainWindow
         }
         if (changed)
         {
-            p.MinDistance = lo; p.MaxDistance = hi; p.Distance = Math.Clamp(p.Distance, lo, hi); Config.Save();
+            p.MinDistance = lo; p.MaxDistance = hi;
+            p.EndOffsetZ = Math.Clamp(p.EndOffsetZ, lo - hi, ShoulderZoom.SliderMax - hi);
+            p.Distance = Math.Clamp(p.Distance, lo, p.Path.End.Z);
+            Config.Save();
         }
     }
     private bool BoundInput(string key, ref float value, float reset, float min = ShoulderZoom.SliderMin, float max = ShoulderZoom.SliderMax)

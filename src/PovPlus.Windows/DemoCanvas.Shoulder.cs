@@ -24,7 +24,8 @@ internal readonly partial struct DemoCanvas
     {
         var profile = c.WalkingShoulder;
         var combat = c.CombatShoulder;
-        var basis = new Vector3(profile.Side, 1.55f + profile.Height, profile.Distance);
+        var basis = profile.Path.At(profile.Distance);
+        basis.Y += 1.55f;
         var delta = new Vector3(combat.Side, combat.Height, combat.Distance);
         var target = basis + delta;
         var factory = basis + new Vector3(0, ShoulderCombatSettings.DefaultHeight, ShoulderCombatSettings.DefaultDistance);

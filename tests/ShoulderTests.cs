@@ -1,11 +1,32 @@
 using System.Numerics;
 using PovPlus;
+using Camera = FFXIVClientStructs.FFXIV.Client.Game.Camera;
 
 internal static partial class Program
 {
     private static void TestShoulder()
     {
         TestShoulderZoom();
+        TestShoulderZoomMotion();
+        foreach (var profile in new[] { new ShoulderProfile(), ShoulderProfile.Riding() })
+        {
+            var original = profile.Path;
+            Check(original.Start.X == original.End.X && original.End.Z == profile.MaxDistance, "Zero offset keeps upstream zoom");
+            profile.EndOffsetX = -.25f;
+            profile.EndOffsetY = .4f;
+            profile.EndOffsetZ = .5f;
+            var path = profile.Path;
+            Check(path.Start == original.Start && path.End == original.End + new Vector3(-.25f, .4f, .5f), "Relative XYZ endpoint");
+            Check(Vector3.Distance(path.At((path.Start.Z + path.End.Z) / 2), (path.Start + path.End) / 2) < .0001f, "Linear XYZ travel");
+            profile.Side = -profile.Side;
+            profile.MatchHorizontalFraming();
+            path = profile.Path;
+            Check(profile.EndOffsetY == .4f && profile.EndOffsetZ == .5f, "Auto edits only X");
+            foreach (var z in new[] { path.Start.Z, (path.Start.Z + path.End.Z) / 2, path.End.Z })
+                Check(Near(path.At(z).X / z, path.Start.X / path.Start.Z), "Stable horizontal framing on the left");
+            profile.EndOffsetZ = -10;
+            Check(profile.Path.At(5) == profile.Path.Start, "Zero travel stays at the start");
+        }
         TestShoulderCombat();
         TestShoulderSpeedZoom();
         TestSpeedZoomTransitions();
@@ -694,6 +715,85 @@ internal static partial class Program
         Check(phase.Weight == 0, "Zero duration can still have an entry delay");
         phase.Update(true, 0.25f, 0.25f, 0);
         Check(phase.Weight == 1, "Zero duration snaps at the end of the delay");
+    }
+
+    private static void TestShoulderZoomMotion()
+    {
+        var foot = new ShoulderProfile { Side = .46f, Height = .36f, MinDistance = .99948305f, MaxDistance = 4 };
+        var mount = ShoulderProfile.Riding();
+        foot.MatchHorizontalFraming();
+        mount.MatchHorizontalFraming();
+        foreach (var weight in new[] { 0f, 1f })
+        foreach (var custom in new[] { false, true })
+        {
+            var profile = weight == 0 ? foot : mount;
+            if (custom)
+            {
+                profile.EndOffsetX = -1.25f;
+                profile.EndOffsetY = .6f;
+                profile.EndOffsetZ = .75f;
+            }
+            var path = profile.Path;
+            var framing = new ShoulderFraming(foot.Path, mount.Path, weight);
+            var motion = new ShoulderZoomMotion();
+            var zoom = new ShoulderZoom();
+            var rig = new ShoulderRig();
+            var camera = new Camera { Distance = path.Start.Z, InterpDistance = path.Start.Z };
+            zoom.Begin(path.Start.Z, path.Start.Z);
+            const float yaw = 1.2f;
+            var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
+
+            // Targets jump on input. Supply a non-linear sequence of native
+            // distances, including a reversal before reaching the first target.
+            foreach (var (target, t) in new[] { (1f, 0f), (1f, .12f), (1f, .48f), (0f, .48f),
+                         (0f, .31f), (0f, 0f), (1f, .7f), (1f, 1f), (0f, .6f), (0f, 0f) })
+            {
+                var requested = float.Lerp(path.Start.Z, path.End.Z, target);
+                camera.Distance = zoom.Update(requested, .25f, 20, path.Start.Z, path.End.Z, 1);
+                var depth = motion.Sample(in camera, 0);
+                Check(Near(depth, camera.InterpDistance), "Wheel target cannot move the pivot ahead of the orbit");
+                var applied = framing.Travel(depth);
+                var pivot = rig.Offset(yaw, framing.Start.X, framing.Start.Y, applied);
+                Check(framing.RemainingTravel(applied, motion.Sample(in camera, 0), yaw, 1) == Vector3.Zero,
+                    "Repeated sampling does not add a second offset");
+
+                var expected = Vector3.Lerp(path.Start, path.End, t);
+                camera.InterpDistance = expected.Z;
+                var remaining = framing.RemainingTravel(applied, motion.Sample(in camera, 0), yaw, 1);
+                var actual = pivot + remaining + Vector3.Transform(Vector3.UnitZ * camera.InterpDistance, rotation);
+                Check(Vector3.Distance(actual, Vector3.Transform(expected, rotation)) < .0001f,
+                    "Finished XYZ pose follows the same native sample even when depth advances after the pivot");
+                Check(Near(zoom.Selected, requested), "Rendered distance never overwrites the requested wheel position");
+            }
+        }
+
+        var automatic = new ShoulderZoomMotion();
+        var orbit = new Camera { Distance = 2, InterpDistance = 2 };
+        Check(Near(automatic.Sample(in orbit, 0), 2), "Initial wheel distance");
+        foreach (var extra in new[] { 1f, 1.4f, .6f, 0f })
+        {
+            orbit.Distance = 2 + extra;
+            var start = orbit.InterpDistance;
+            foreach (var t in new[] { 0f, .2f, .75f, 1f })
+            {
+                orbit.InterpDistance = float.Lerp(start, orbit.Distance, t);
+                Check(Near(automatic.Sample(in orbit, extra), 2), "Combat and speed changes alone do not cause lateral recoil");
+            }
+        }
+        orbit.Distance = 4;
+        orbit.InterpDistance = float.NaN;
+        Check(Near(automatic.Sample(in orbit, 0), 2), "Invalid depth keeps the last native sample");
+
+        var entry = new ShoulderZoom();
+        entry.Begin(10, 2);
+        orbit.Distance = entry.Update(10, 1, 20, 1, 4, 1);
+        Check(!entry.WheelUsed && orbit.Distance == 2, "Perspective blend starts with a stationary shoulder destination");
+        orbit.InterpDistance = orbit.Distance;
+        orbit.Distance = entry.Update(3, 1, 20, 1, 4, 1);
+        Check(entry.WheelUsed && orbit.Distance == 3 && automatic.Sample(in orbit, 0) == 2,
+            "Scrolling mid-transition releases the destination to native interpolation");
+        entry.Begin(10, 3);
+        Check(!entry.WheelUsed, "A new shoulder entry starts independently of the last wheel gesture");
     }
 
     private static void TestShoulderZoom()

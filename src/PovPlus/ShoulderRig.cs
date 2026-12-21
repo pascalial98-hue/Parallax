@@ -6,6 +6,34 @@ namespace PovPlus;
 [Serializable]
 public sealed class ShoulderProfile
 {
+    // Signed displacement from the unmodified far end, in camera-local metres.
+    public float EndOffsetX, EndOffsetY, EndOffsetZ;
+    internal const float MaxEndX = 6, MaxEndY = 3;
+
+    internal ShoulderPath Path
+    {
+        get
+        {
+            var (near, far) = ShoulderZoom.Range(MinDistance, MaxDistance);
+            var start = new Vector3(ShoulderRig.Bound(Side, -2, 2, ShoulderRig.DefaultSide),
+                ShoulderRig.Bound(Height, -1.5f, 2, ShoulderRig.DefaultHeight), near);
+            var end = new Vector3(start.X + ShoulderRig.Bound(EndOffsetX, -MaxEndX, MaxEndX, 0),
+                start.Y + ShoulderRig.Bound(EndOffsetY, -MaxEndY, MaxEndY, 0),
+                ShoulderRig.Bound(far + EndOffsetZ, near, ShoulderZoom.SliderMax, far));
+            return new(start, end);
+        }
+    }
+
+    // One-shot edit. The wheel never changes either endpoint or recomputes X.
+    internal float HorizontalOffset()
+    {
+        var path = Path;
+        return path.Start.X * (path.End.Z - path.Start.Z) / path.Start.Z;
+    }
+
+    internal void MatchHorizontalFraming() =>
+        EndOffsetX = Math.Clamp(HorizontalOffset(), -MaxEndX, MaxEndX);
+
     public float Side = ShoulderRig.DefaultSide, Height = ShoulderRig.DefaultHeight;
     public float Distance = ShoulderRig.DefaultDistance, MinDistance = ShoulderZoom.DefaultMin, MaxDistance = ShoulderZoom.DefaultMax;
     public bool SpeedZoomEnabled;
@@ -21,6 +49,34 @@ public sealed class ShoulderProfile
         Side = 0.75f, Height = 0.25f, Distance = 3.5f, MinDistance = 1.5f, MaxDistance = 7,
         Lag = 0.25f, MaxLag = 0.35f
     };
+}
+
+internal readonly record struct ShoulderPath(Vector3 Start, Vector3 End)
+{
+    internal Vector3 At(float distance)
+    {
+        var span = End.Z - Start.Z;
+        if (span <= 0) return Start;
+        var t = ShoulderRig.Bound((distance - Start.Z) / span, 0, 1, 0);
+        return Vector3.Lerp(Start, End, t);
+    }
+}
+
+internal readonly record struct ShoulderFraming(ShoulderPath Foot, ShoulderPath Mounted, float MountWeight)
+{
+    internal Vector3 Start => Vector3.Lerp(Foot.Start, Mounted.Start, MountWeight);
+
+    internal Vector2 Travel(float depth)
+    {
+        var delta = Vector3.Lerp(Foot.At(depth), Mounted.At(depth), MountWeight) - Start;
+        return new Vector2(delta.X, delta.Y);
+    }
+
+    // Only the movement since the pivot query is outstanding. Shift the
+    // finished eye and aim equally so the orbit direction stays unchanged.
+    internal Vector3 RemainingTravel(Vector2 applied, float depth, float yaw, float blend) =>
+        Vector3.Transform(new Vector3((Travel(depth) - applied) * blend, 0),
+            Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw));
 }
 
 // The native camera keeps the orbit, pitch and collision response. This rig

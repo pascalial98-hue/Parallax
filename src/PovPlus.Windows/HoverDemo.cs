@@ -118,7 +118,7 @@ internal sealed class HoverDemo
         "上下偏移" or "肩位高度" or "额外高度（降低 / 抬高）" or "上下" or "上下关联度" or "上下平滑" => DemoPart.Y,
         "前后偏移" or "基础距离" or "额外距离（拉近 / 拉远）" or "前伸幅度" => DemoPart.Z,
         "额外倾斜" or "侧倾" or "侧倾关联度" or "侧倾平滑" or "转弯最大侧倾角" => DemoPart.Roll,
-        "滚轮范围" or "滚轮最近距离" or "滚轮最远距离" => DemoPart.Range,
+        "滚轮范围" or "滚轮最近距离" or "滚轮最远距离" or "终点左右偏移" or "终点上下偏移" or "终点前后偏移" => DemoPart.Range,
         "向上" => DemoPart.Up,
         "向下" => DemoPart.Down,
         "提前减速的角度" or "接近边界时柔和减速" => DemoPart.Zone,

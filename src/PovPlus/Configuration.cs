@@ -37,6 +37,9 @@ public class Configuration : IPluginConfiguration
         set => mountedShoulder = value ?? ShoulderProfile.Riding();
     }
     public float ShoulderSide { get => WalkingShoulder.Side; set => WalkingShoulder.Side = value; }
+    public float ShoulderEndOffsetX { get => WalkingShoulder.EndOffsetX; set => WalkingShoulder.EndOffsetX = value; }
+    public float ShoulderEndOffsetY { get => WalkingShoulder.EndOffsetY; set => WalkingShoulder.EndOffsetY = value; }
+    public float ShoulderEndOffsetZ { get => WalkingShoulder.EndOffsetZ; set => WalkingShoulder.EndOffsetZ = value; }
     public float ShoulderHeight { get => WalkingShoulder.Height; set => WalkingShoulder.Height = value; }
     public float ShoulderDistance { get => WalkingShoulder.Distance; set => WalkingShoulder.Distance = value; }
     public float ShoulderMinDistance { get => WalkingShoulder.MinDistance; set => WalkingShoulder.MinDistance = value; }

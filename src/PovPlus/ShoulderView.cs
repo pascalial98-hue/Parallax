@@ -42,6 +42,8 @@ internal sealed unsafe class ShoulderView : IDisposable
     private readonly ShoulderCycle cycle;
     private readonly ShoulderRig rig = new();
     private readonly ShoulderZoom zoom = new();
+    private ShoulderZoomMotion zoomMotion;
+    private (uint Frame, ShoulderFraming Framing, Vector2 Travel, float Yaw)? pendingZoom;
     private readonly ShoulderSpeedZoom speedZoom = new();
     private readonly ShoulderFlightMotion flight = new();
     private ShoulderGlideTransition glideFov;
@@ -350,7 +352,10 @@ internal sealed unsafe class ShoulderView : IDisposable
         {
             if (!HasPerspectiveBlend(camera)) return;
             camera->transition = 0;
-            if (camera->mode == 1 && ValidZoomBounds()) camera->interpolatedZoom = camera->currentZoom;
+            // Once the player scrolls during shoulder entry, the destination
+            // itself is moving. Let native zoom continue within the transition.
+            if (camera->mode == 1 && ValidZoomBounds() && !(Active && zoom.WheelUsed))
+                camera->interpolatedZoom = camera->currentZoom;
         }
         catch (Exception ex) { Stop(ex); }
     }
@@ -365,9 +370,11 @@ internal sealed unsafe class ShoulderView : IDisposable
         }
         catch (Exception ex) { Stop(ex); }
         finishPerspective!.Original(camera, lookAt, eye, changed);
-        if (!applies || eye == null || lookAt == null) return;
+        if (camera != owner || eye == null || lookAt == null) return;
         try
         {
+            FinishZoom(camera, lookAt, eye);
+            if (!applies) return;
             var destinationEye = *eye;
             PerspectiveHead? head = null;
             if (CurrentPerspective() != PovPerspective.Shoulder && CalibrationViewpoint.TryRead(Vector3.Zero, out var frame))
@@ -389,6 +396,30 @@ internal sealed unsafe class ShoulderView : IDisposable
             *lookAt += correction;
         }
         catch (Exception ex) { Stop(ex); }
+    }
+
+    private void FinishZoom(GameCamera* camera, Vector3* lookAt, Vector3* eye)
+    {
+        if (pendingZoom is not { } sample) return;
+        pendingZoom = null;
+        var framework = Framework.Instance();
+        if (!Active || camera->mode != 1 || framework == null || sample.Frame != framework->FrameCounter) return;
+
+        // The orbit can advance after the pivot query. Complete just that
+        // step before display, provided both ends and the new sightline are clear.
+        var depth = zoomMotion.Sample(in *(Camera*)camera, combatOffset.Z + speedZoom.Offset);
+        var travel = sample.Framing.RemainingTravel(sample.Travel, depth, sample.Yaw, blend);
+        if (travel.LengthSquared() <= 1e-10f || Obstructed(*eye, travel) ||
+            Obstructed(*lookAt, travel) || Obstructed(*lookAt + travel, *eye - *lookAt)) return;
+        *eye += travel;
+        *lookAt += travel;
+    }
+
+    private static bool Obstructed(Vector3 origin, Vector3 delta)
+    {
+        var length = delta.Length();
+        return !float.IsFinite(origin.LengthSquared()) || !float.IsFinite(length) || length <= 0 ||
+            BGCollisionModule.RaycastMaterialFilter(origin, delta / length, out _, length + 0.08f);
     }
 
     private bool ValidZoomBounds() => float.IsFinite(owner->currentZoom) && float.IsFinite(owner->minZoom) &&
@@ -423,10 +454,10 @@ internal sealed unsafe class ShoulderView : IDisposable
         if (!ValidZoomBounds()) return;
         var profile = Profile;
         var distanceOffset = combatOffset.Z + speedZoom.Offset;
+        var path = profile.Path;
         if (!processingWheel)
         {
-            var range = ShoulderZoom.Range(profile.MinDistance, profile.MaxDistance);
-            ShoulderZoom.ApplyFloor(ref orbitFloor, ref owner->minZoom, ShoulderZoom.PhysicalDistance(range.Min, distanceOffset));
+            ShoulderZoom.ApplyFloor(ref orbitFloor, ref owner->minZoom, ShoulderZoom.PhysicalDistance(path.Start.Z, distanceOffset));
         }
         var inputDistance = owner->currentZoom;
         if (!wheel && !processingWheel)
@@ -446,7 +477,7 @@ internal sealed unsafe class ShoulderView : IDisposable
             }
         }
         owner->currentZoom = zoom.Update(inputDistance, owner->minZoom, owner->maxZoom,
-            profile.MinDistance, profile.MaxDistance, ShoulderRig.EntryBlend(zoomTime, ShoulderRig.DefaultEntryTime), distanceOffset);
+            path.Start.Z, path.End.Z, ShoulderRig.EntryBlend(zoomTime, ShoulderRig.DefaultEntryTime), distanceOffset);
         if (profile.Distance == zoom.Selected) return;
         profile.Distance = zoom.Selected;
         saveDistanceAt = Environment.TickCount64 + 450;
@@ -527,6 +558,7 @@ internal sealed unsafe class ShoulderView : IDisposable
     internal void OffsetPivot(GameCamera* camera, nint target, Vector3* position)
     {
         if (!Active || camera != owner || camera->mode != 1 || position == null) return;
+        pendingZoom = null;
         try
         {
             if (!InWorld()) return;
@@ -572,17 +604,25 @@ internal sealed unsafe class ShoulderView : IDisposable
                 }
                 *position = Vector3.Lerp(*position, anchor, blend);
             }
-            var offset = blend * rig.Offset(camera->currentHRotation,
-                float.Lerp(Config.ShoulderSide, mounted.Side, mountWeight), float.Lerp(Config.ShoulderHeight, mounted.Height, mountWeight),
-                new Vector2(combatOffset.X, combatOffset.Y) + flight.Sway);
+            var depth = zoomMotion.Sample(in *(Camera*)camera, combatOffset.Z + speedZoom.Offset);
+            var framing = new ShoulderFraming(foot.Path, mounted.Path, mountWeight);
+            var start = framing.Start;
+            var delta = framing.Travel(depth);
+            var offset = blend * rig.Offset(camera->currentHRotation, start.X, start.Y,
+                delta + new Vector2(combatOffset.X, combatOffset.Y) + flight.Sway);
             offset.Y += blend * (1 - mountWeight) * walkHeightCorrection;
+            if (framework != null && finishPerspective != null && camera->interpolatedZoom != camera->currentZoom)
+                pendingZoom = (framework->FrameCounter, framing, delta, camera->currentHRotation);
             var length = offset.Length();
             if (length < 0.0001f) return;
             var direction = offset / length;
             // Guard the short sideways path to the new pivot. The native camera
             // continues to resolve obstructions between that pivot and the eye.
             if (BGCollisionModule.RaycastMaterialFilter(*position, direction, out var hit, length + 0.08f))
+            {
+                pendingZoom = null;
                 length = Math.Clamp(Vector3.Dot((Vector3)hit.Point - *position, direction) - 0.08f, 0, length);
+            }
             *position += direction * length;
         }
         catch (Exception ex) { Stop(ex); }
@@ -619,6 +659,8 @@ internal sealed unsafe class ShoulderView : IDisposable
         freeLook = default;
         freeLookReturnFrame = null;
         motionFrame = null;
+        pendingZoom = null;
+        zoomMotion = default;
         combatPhase = 0;
         combatOffset = Vector3.Zero;
         speedZoom.Reset();
